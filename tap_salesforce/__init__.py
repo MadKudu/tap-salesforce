@@ -223,12 +223,22 @@ def _do_discover_impl(sf: Salesforce, streams: list[str], optional_streams: list
         sobject_descriptions = sf.describe(batch)
         describe_calls_issued += 1
 
-        # The batch endpoint answers in the order it was asked.
+        # The batch endpoint answers in the order it was asked, one answer per object.
+        # A short answer would otherwise drop the last objects from the catalog unseen.
+        if len(sobject_descriptions) != len(batch):
+            raise TapSalesforceExceptionError(
+                f"Salesforce answered {len(sobject_descriptions)} of the {len(batch)} describes asked for: {batch}"
+            )
         for requested_name, subrequest_result in zip(batch, sobject_descriptions):
-            if requested_name in optional_streams and subrequest_result["statusCode"] == 404:
+            status = subrequest_result.get("statusCode")
+            if requested_name in optional_streams and status == 404:
                 # The customer removed the package, or hides the object from our user.
                 # Their other objects still have to be pulled.
                 continue
+            if status != 200:
+                raise TapSalesforceExceptionError(
+                    f"Salesforce could not describe {requested_name}: status {status}, {subrequest_result.get('result')}"
+                )
 
             sobject_description = subrequest_result["result"]
             sobject_name = sobject_description["name"]

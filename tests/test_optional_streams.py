@@ -7,7 +7,7 @@ the customer's leads, contacts and accounts as well.
 Covered here:
 - an optional object is asked for only when the customer's pull config names it
 - one that Salesforce does not have is left out, and everything else is still discovered
-- a missing standard object, or any other failed describe, still stops the run
+- a missing standard object, or any other failed describe, still stops the run, naming the object
 - the skip is reported when the sync starts, where the log reaches us
 
 Run with:
@@ -23,6 +23,7 @@ import pytest
 
 import tap_salesforce
 from tap_salesforce.salesforce import Salesforce
+from tap_salesforce.salesforce.exceptions import TapSalesforceExceptionError
 
 STANDARD = ["Lead", "Contact", "Account"]
 G2 = "G2Crowd__G2_Event__c"
@@ -117,15 +118,22 @@ class TestDiscovery:
 
     @pytest.mark.parametrize("missing", ["Contact", "Custom__c"])
     def test_a_missing_object_from_the_fixed_list_still_stops_the_run(self, missing, capsys):
-        with pytest.raises(TypeError):
+        with pytest.raises(TapSalesforceExceptionError, match=f"could not describe {missing}: status 404, .*NOT_FOUND"):
             discover([*STANDARD, "Custom__c"], [G2], {missing: NOT_FOUND}, capsys)
 
     @pytest.mark.parametrize("status", [400, 403, 500, 503])
     def test_any_other_failure_still_stops_the_run(self, status, capsys):
         """Only "does not exist" is safe to skip. Anything else may be gone on the next run."""
         failed = {"statusCode": status, "result": [{"errorCode": "X", "message": "x"}]}
-        with pytest.raises(TypeError):
+        with pytest.raises(TapSalesforceExceptionError, match=f"could not describe {G2}: status {status}"):
             discover(STANDARD, [G2], {G2: failed}, capsys)
+
+    def test_a_short_answer_stops_the_run_instead_of_dropping_objects(self, capsys):
+        """The answers are matched to the objects by position, so one missing answer would shift nothing loudly."""
+        sf = make_sf()
+        sf.describe = MagicMock(side_effect=lambda batch: [described(name) for name in batch[:-1]])
+        with pytest.raises(TapSalesforceExceptionError, match="answered 3 of the 4 describes"):
+            tap_salesforce._do_discover_impl(sf, STANDARD, [G2])  # noqa: SLF001
 
 
 class TestTheRun:
